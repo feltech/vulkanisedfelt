@@ -4,18 +4,30 @@
 /**
  * @file vulkan/physical_device_selection.hpp
  *
- * Pure ranking of physical-device snapshots.
+ * Physical-device ranking, discovery and selection.
  */
 #pragma once
 
+#include <functional>
 #include <optional>
+#include <utility>
 
 #include <vulkan/vulkan_core.h>
 
+#include <fnfelt/monad/reader_io.hpp>
 #include <immer/array.hpp>
 
+#include "../text/string.hpp"
+#include "./device_extensions.hpp"
+#include "./errors.hpp"
+#include "./managed_handles_types.hpp"
+#include "./physical_device_properties.hpp"
 #include "./physical_device_selection_types.hpp"
+#include "./physical_devices.hpp"
 #include "./physical_devices_types.hpp"
+#include "./queue_family_properties.hpp"
+#include "./renderer_errors.hpp"
+#include "detail/physical_device_selection.hpp"
 
 namespace vulkandemo::vulkan
 {
@@ -39,4 +51,58 @@ namespace vulkandemo::vulkan
  */
 [[nodiscard]] auto select_physical_device(immer::array<PhysicalDeviceScore> const & scores)
     -> std::optional<physical_device_index>;
+
+/** Deferred discovery and selection of a suitable headless physical device. */
+namespace select_headless_physical_device
+{
+/** Commands needed to discover a suitable headless physical device. */
+template <class TEnvironment>
+concept environment = vk_enumerate_physical_devices::environment<TEnvironment> &&
+    vk_get_physical_device_properties::environment<TEnvironment> &&
+    vk_get_physical_device_queue_family_properties::environment<TEnvironment> &&
+    vk_enumerate_device_extension_properties::environment<TEnvironment>;
+
+/**
+ * Discovers and selects a Vulkan 1.1 device satisfying queue and extension requirements.
+ *
+ * Device assessments and their independent capability queries may overlap. All assessments finish
+ * before any stop takes precedence over errors; otherwise the first error in enumeration order
+ * wins. The execution API must outlive outstanding queries. The instance deleter's API must outlive
+ * all retained instance owners.
+ *
+ * @tparam TEnvironment Execution environment type.
+ * @param instance Nonempty owner of a live parent instance.
+ * @param required_queue_flags Required queue capabilities.
+ * @param required_extension_names Required complete extension names.
+ * @return Reusable ReaderIO returning a selection or discovery error.
+ */
+template <environment TEnvironment>
+[[nodiscard]] constexpr auto create_reader_io(
+    instance_ptr instance,
+    VkQueueFlags required_queue_flags,
+    immer::array<text::String> required_extension_names = {})
+{
+    using fnfelt::literals::operator""_ss;
+    namespace reader_io = fnfelt::monad::reader_io;
+
+    // ReaderIO providing the physical devices belonging to the retained instance.
+    auto enumerate_physical_devices =
+        vk_enumerate_physical_devices::create_reader_io<TEnvironment>(instance.get());
+
+    // ReaderIO providing device handles or a renderer-domain enumeration failure.
+    auto enumeration = reader_io::transform_error<"physical_device_enumeration_error"_ss>(
+        std::move(enumerate_physical_devices), renderer_error_from_vulkan_failure);
+
+    // Continuation providing a suitable-device selection ReaderIO for the enumerated handles.
+    auto select_device = std::bind_front(
+        detail::select_from_enumerated_devices::create_reader_io<TEnvironment>,
+        std::move(instance),
+        required_queue_flags,
+        std::move(required_extension_names));
+
+    // ReaderIO providing the best suitable device or a discovery failure.
+    return reader_io::and_then<"discover_headless_physical_device"_ss>(
+        std::move(enumeration), std::move(select_device));
+}
+}  // namespace select_headless_physical_device
 }  // namespace vulkandemo::vulkan
