@@ -8,15 +8,20 @@
  */
 #pragma once
 
+#include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include <vulkan/vulkan_core.h>
 
 #include <fnfelt/monad/io.hpp>
 #include <fnfelt/result.hpp>
+#include <immer/array.hpp>
 
+#include "../../text/string.hpp"
 #include "../errors.hpp"
 #include "../managed_handles.hpp"
 #include "../queue_types.hpp"
@@ -27,13 +32,14 @@ namespace vulkandemo::vulkan::vk_create_device
 namespace detail
 {
 /**
- * Acquires a minimal logical device.
+ * Acquires a logical device with requested queues and extensions.
  *
  * @tparam TApi Command implementation type.
  * @param api Borrowed command implementation.
  * @param parent Retained parent instance.
  * @param physical_device Borrowed physical device belonging to parent.
- * @param queue_family_index Selected queue family.
+ * @param queue_families Requested queue families.
+ * @param extension_names Owned extension names.
  * @return A device owner or acquisition failure.
  */
 template <class TApi>
@@ -41,20 +47,46 @@ auto io_action(
     std::reference_wrapper<TApi> api,
     instance_ptr const & parent,
     VkPhysicalDevice physical_device,
-    queue_family_index queue_family_index) -> vulkan_result<device_ptr>
+    immer::array<queue_family_index> const & queue_families,
+    immer::array<text::String> const & extension_names)
+    -> vulkan_result<device_ptr> pre(!queue_families.empty())
 {
     namespace result = fnfelt::result;
     using result_type = vulkan_result<device_ptr>;
     float priority = 1.0f;
-    VkDeviceQueueCreateInfo queue_info{};
-    queue_info.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
-    queue_info.queueFamilyIndex = value_of(queue_family_index);
-    queue_info.queueCount = 1;
-    queue_info.pQueuePriorities = &priority;
+    // Each distinct family contributes one queue, sharing the synchronous priority storage.
+    std::vector<VkDeviceQueueCreateInfo> queue_infos;
+    queue_infos.reserve(queue_families.size());
+    for (queue_family_index family : queue_families)
+    {
+        if (std::ranges::find(
+                queue_infos, value_of(family), &VkDeviceQueueCreateInfo::queueFamilyIndex) !=
+            queue_infos.end())
+        {
+            continue;
+        }
+        VkDeviceQueueCreateInfo queue_info{};
+        queue_info.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+        queue_info.queueFamilyIndex = value_of(family);
+        queue_info.queueCount = 1;
+        queue_info.pQueuePriorities = &priority;
+        queue_infos.push_back(queue_info);
+    }
+
+    // Stable C strings borrow the owned immutable names for this API call.
+    std::vector<char const *> name_pointers;
+    name_pointers.reserve(extension_names.size());
+    for (text::String const & name : extension_names)
+    {
+        name_pointers.push_back(name.c_str());
+    }
+
     VkDeviceCreateInfo create_info{};
     create_info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-    create_info.queueCreateInfoCount = 1;
-    create_info.pQueueCreateInfos = &queue_info;
+    create_info.queueCreateInfoCount = static_cast<std::uint32_t>(queue_infos.size());
+    create_info.pQueueCreateInfos = queue_infos.data();
+    create_info.enabledExtensionCount = static_cast<std::uint32_t>(name_pointers.size());
+    create_info.ppEnabledExtensionNames = name_pointers.empty() ? nullptr : name_pointers.data();
     VkDevice device = VK_NULL_HANDLE;
     VkResult const status =
         api.get().vk_create_device(physical_device, &create_info, nullptr, &device);
@@ -72,7 +104,8 @@ auto io_action(
  * @tparam TEnvironment Execution environment type.
  * @param parent Retained parent instance.
  * @param physical_device Borrowed physical device belonging to parent.
- * @param queue_family_index Selected queue family.
+ * @param queue_families Requested queue families.
+ * @param extension_names Owned extension names.
  * @param environment Execution capabilities.
  * @return Deferred device-acquisition operation.
  */
@@ -80,8 +113,9 @@ template <class TEnvironment>
 constexpr auto reader_io_action(
     instance_ptr const & parent,
     VkPhysicalDevice physical_device,
-    queue_family_index queue_family_index,
-    TEnvironment environment)
+    immer::array<queue_family_index> const & queue_families,
+    immer::array<text::String> const & extension_names,
+    TEnvironment const & environment)
 {
     using fnfelt::literals::operator""_ss;
     using api_type = typename std::remove_cvref_t<decltype(environment.api)>::type;
@@ -89,7 +123,12 @@ constexpr auto reader_io_action(
 
     // Callable producing a device owner or acquisition failure.
     auto acquire_device = std::bind_front(
-        io_action<api_type>, environment.api, parent, physical_device, queue_family_index);
+        io_action<api_type>,
+        environment.api,
+        parent,
+        physical_device,
+        queue_families,
+        extension_names);
 
     // IO producing a device owner or acquisition failure.
     return io::create<"vk_create_device"_ss>(std::move(acquire_device));
