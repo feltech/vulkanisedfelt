@@ -26,10 +26,7 @@
 #include "../managed_handles.hpp"
 #include "../queue_types.hpp"
 
-namespace vulkandemo::vulkan::vk_create_device
-{
-/** Internal actions for logical device creation. */
-namespace detail
+namespace vulkandemo::vulkan::detail
 {
 /**
  * Acquires a logical device with requested queues and extensions.
@@ -40,15 +37,17 @@ namespace detail
  * @param physical_device Borrowed physical device belonging to parent.
  * @param queue_families Requested queue families.
  * @param extension_names Owned extension names.
+ * @param maintenance1_features Optional maintenance1 feature request for this call.
  * @return A device owner or acquisition failure.
  */
 template <class TApi>
-auto io_action(
+auto create_device_with_features(
     std::reference_wrapper<TApi> api,
     instance_ptr const & parent,
     VkPhysicalDevice physical_device,
     immer::array<queue_family_index> const & queue_families,
-    immer::array<text::String> const & extension_names)
+    immer::array<text::String> const & extension_names,
+    VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT const * maintenance1_features)
     -> vulkan_result<device_ptr> pre(!queue_families.empty())
 {
     namespace result = fnfelt::result;
@@ -83,6 +82,7 @@ auto io_action(
 
     VkDeviceCreateInfo create_info{};
     create_info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    create_info.pNext = maintenance1_features;
     create_info.queueCreateInfoCount = static_cast<std::uint32_t>(queue_infos.size());
     create_info.pQueueCreateInfos = queue_infos.data();
     create_info.enabledExtensionCount = static_cast<std::uint32_t>(name_pointers.size());
@@ -96,6 +96,35 @@ auto io_action(
             VulkanFailure{FallibleVulkanOperation::create_device, status});
     }
     return result::success<result_type>(make_device_ptr(device, parent, api.get()));
+}
+}  // namespace vulkandemo::vulkan::detail
+
+namespace vulkandemo::vulkan::vk_create_device
+{
+/** Internal actions for logical device creation. */
+namespace detail
+{
+/**
+ * Acquires a logical device without optional features.
+ *
+ * @tparam TApi Command implementation type.
+ * @param api Borrowed command implementation.
+ * @param parent Retained parent instance.
+ * @param physical_device Borrowed physical device belonging to parent.
+ * @param queue_families Requested queue families.
+ * @param extension_names Owned extension names.
+ * @return A device owner or acquisition failure.
+ */
+template <class TApi>
+auto io_action(
+    std::reference_wrapper<TApi> api,
+    instance_ptr const & parent,
+    VkPhysicalDevice physical_device,
+    immer::array<queue_family_index> const & queue_families,
+    immer::array<text::String> const & extension_names) -> vulkan_result<device_ptr>
+{
+    return vulkan::detail::create_device_with_features(
+        api, parent, physical_device, queue_families, extension_names, nullptr);
 }
 
 /**
