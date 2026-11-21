@@ -28,15 +28,18 @@
 #include "../../text/string.hpp"
 #include "../device_extensions.hpp"
 #include "../errors.hpp"
+#include "../extension_types.hpp"
 #include "../managed_handles_types.hpp"
 #include "../physical_device_properties.hpp"
 #include "../physical_device_selection_types.hpp"
 #include "../physical_devices_types.hpp"
+#include "../presentation_instance_types.hpp"
 #include "../queue_family_properties.hpp"
 #include "../queue_family_selection_types.hpp"
 #include "../queue_types.hpp"
 #include "../renderer_errors.hpp"
 #include "../surface_support.hpp"
+#include "../swapchain_maintenance1_support.hpp"
 
 namespace vulkandemo::vulkan::select_headless_physical_device
 {
@@ -204,6 +207,8 @@ struct PresentationDeviceAssessment
     std::optional<PresentationQueueFamilies> queue_families;
     /** Whether swapchain and additional required extensions are available. */
     bool has_required_extensions;
+    /** Compatible maintenance1 path whose device feature is supported, if any. */
+    std::optional<extension_name> maintenance1_extension = std::nullopt;
 };
 /** Outcome of assessing one presentation device. */
 using presentation_device_assessment_result = vulkan_result<PresentationDeviceAssessment>;
@@ -305,6 +310,17 @@ auto assess_presentation_device_suitability(
     std::optional<PresentationQueueFamilies> queues) -> PresentationDeviceAssessment;
 
 /**
+ * Joins presentation suitability with a completed maintenance1 observation.
+ *
+ * @param presentation Graphics, presentation and extension facts.
+ * @param maintenance1_extension Supported maintenance1 path, if any.
+ * @return Combined suitability facts without borrowed snapshot storage.
+ */
+auto with_presentation_maintenance1_support(
+    PresentationDeviceAssessment presentation, std::optional<extension_name> maintenance1_extension)
+    -> PresentationDeviceAssessment;
+
+/**
  * Selects a presentation device with its original enumeration index and parent owners.
  *
  * @param instance Retained instance.
@@ -402,52 +418,105 @@ constexpr auto create_reader_io(surface_ptr surface, VkPhysicalDevice handle)
 }
 }  // namespace query_presentation_device
 
-/** Presentation suitability assessment from one complete query snapshot. */
-namespace assess_presentation_device
+/** Maintenance1 feature observation using already-queried presentation snapshots. */
+namespace assess_presentation_snapshots
 {
 /**
- * Assesses presentation suitability from one complete query snapshot.
+ * Resolves maintenance1 support from already queried presentation snapshots.
  *
  * @tparam TEnvironment Execution environment type.
- * @param surface Retained presentation surface.
- * @param names Additional required extension names.
- * @param handle Borrowed physical device.
- * @return ReaderIO producing presentation suitability facts.
+ * @param instance Retained instance and its enabled names.
+ * @param names Additional required device extension names.
+ * @param handle Borrowed physical device belonging to the instance.
+ * @param properties Ranking properties.
+ * @param extensions Complete advertised device extension snapshot.
+ * @param queues Suitable queue families, if any.
+ * @return ReaderIO providing combined facts without another extension enumeration.
  */
 template <class TEnvironment>
 constexpr auto create_reader_io(
-    surface_ptr surface, immer::array<text::String> names, VkPhysicalDevice handle)
+    PresentationInstance instance,
+    immer::array<text::String> names,
+    VkPhysicalDevice handle,
+    VkPhysicalDeviceProperties properties,
+    immer::array<VkExtensionProperties> extensions,
+    std::optional<PresentationQueueFamilies> queues)
 {
     using fnfelt::literals::operator""_ss;
     namespace reader_io = fnfelt::monad::reader_io;
 
-    // ReaderIO providing the common ranking, extension and queue snapshots.
-    auto query_values =
-        query_presentation_device::create_reader_io<TEnvironment>(std::move(surface), handle);
+    // Suitability facts reuse the same extension snapshot as the maintenance1 observation.
+    PresentationDeviceAssessment presentation =
+        assess_presentation_device_suitability(names, properties, extensions, std::move(queues));
 
-    // ReaderIO providing suitability facts only for successful capability snapshots.
+    // ReaderIO retaining the instance through the native feature call, when a path exists.
+    auto maintenance1_support =
+        discover_swapchain_maintenance1_feature_support::create_reader_io<TEnvironment>(
+            std::move(instance), handle, std::move(extensions));
+
+    // ReaderIO providing successful facts even when maintenance1 is unavailable.
     return reader_io::transform<"assess_presentation_device"_ss>(
-        std::move(query_values),
-        std::bind_front(assess_presentation_device_suitability, std::move(names)));
+        std::move(maintenance1_support),
+        std::bind_front(with_presentation_maintenance1_support, std::move(presentation)));
 }
-}  // namespace assess_presentation_device
+}  // namespace assess_presentation_snapshots
 
-/** Enumeration assessment and selection of a suitable presentation physical device. */
-namespace select_from_presentation_devices
+/** Single-enumeration presentation and maintenance1 assessment for one device. */
+namespace assess_presentation_device
 {
 /**
- * Collects presentation assessments and selects a suitable device.
+ * Assesses presentation and maintenance1 capabilities with one extension query.
  *
  * @tparam TEnvironment Execution environment type.
- * @param instance Retained instance.
- * @param surface Retained presentation surface.
- * @param names Additional required extension names.
- * @param handles Enumerated physical devices.
- * @return ReaderIO producing an owning presentation device selection.
+ * @param instance Retained instance and its enabled extension names.
+ * @param surface Surface from the same parent instance.
+ * @param names Additional required device extensions.
+ * @param handle Borrowed physical device belonging to the instance.
+ * @return ReaderIO providing combined facts or the original query outcome.
  */
 template <class TEnvironment>
 constexpr auto create_reader_io(
-    instance_ptr instance,
+    PresentationInstance instance,
+    surface_ptr surface,
+    immer::array<text::String> names,
+    VkPhysicalDevice handle)
+{
+    using fnfelt::literals::operator""_ss;
+    namespace reader_io = fnfelt::monad::reader_io;
+
+    // ReaderIO providing the common snapshots only once for this physical device.
+    auto query_values =
+        query_presentation_device::create_reader_io<TEnvironment>(std::move(surface), handle);
+
+    // Continuation providing an owned feature observation from those successful snapshots.
+    auto assess_snapshots = std::bind_front(
+        assess_presentation_snapshots::create_reader_io<TEnvironment>,
+        std::move(instance),
+        std::move(names),
+        handle);
+
+    // ReaderIO preserving failed or stopped native queries before inspecting suitability.
+    return reader_io::and_then<"resolve_presentation_device"_ss>(
+        std::move(query_values), std::move(assess_snapshots));
+}
+}  // namespace assess_presentation_device
+
+/** Enumeration assessment and selection of a maintenance1-capable presentation device. */
+namespace select_from_presentation_devices
+{
+/**
+ * Assesses enumerated devices and requires a complete maintenance1 presentation path.
+ *
+ * @tparam TEnvironment Execution environment type.
+ * @param instance Retained instance and its enabled extensions.
+ * @param surface Surface belonging to the retained instance.
+ * @param names Additional required device extensions.
+ * @param handles Devices in original enumeration order.
+ * @return ReaderIO providing a required-capability selection or discovery outcome.
+ */
+template <class TEnvironment>
+constexpr auto create_reader_io(
+    PresentationInstance instance,
     surface_ptr surface,
     immer::array<text::String> names,
     immer::array<VkPhysicalDevice> handles)
@@ -455,19 +524,22 @@ constexpr auto create_reader_io(
     using fnfelt::literals::operator""_ss;
     namespace reader_io = fnfelt::monad::reader_io;
 
-    // Continuation providing a surface-aware assessment for each enumerated device.
+    // Continuation providing one complete assessment with both parent lifetimes retained.
     auto assess_device = std::bind_front(
-        assess_presentation_device::create_reader_io<TEnvironment>, surface, std::move(names));
+        assess_presentation_device::create_reader_io<TEnvironment>,
+        instance,
+        surface,
+        std::move(names));
 
-    // Transformer providing an owning selection from assessments in enumeration order.
+    // Transformer providing the original device and its established extension path.
     auto select_device = std::bind_front(
         select_presentation_device_from_assessments,
-        std::move(instance),
+        std::move(instance.instance),
         std::move(surface),
         handles);
 
-    // ReaderIO providing every device assessment after all probes have finished.
-    auto assessments = reader_io::traverse<"probe_presentation_devices"_ss, TEnvironment>(
+    // ReaderIO providing every assessment before errors or suitability affect selection.
+    auto assessments = reader_io::traverse<"assess_presentation_devices"_ss, TEnvironment>(
         std::move(handles), std::move(assess_device));
 
     // ReaderIO providing plain facts only after every assessment succeeded.
@@ -475,7 +547,7 @@ constexpr auto create_reader_io(
         std::move(assessments),
         sequence_presentation_device_assessments<PresentationDeviceAssessment>);
 
-    // ReaderIO providing a suitable device or preserving unsuccessful discovery.
+    // ReaderIO providing a suitable device with a required maintenance1 extension name.
     return reader_io::transform<"select_presentation_physical_device"_ss>(
         std::move(successful_assessments), std::move(select_device));
 }

@@ -20,6 +20,7 @@
 #include "./managed_handles_types.hpp"
 #include "./physical_device_selection.hpp"
 #include "./presentation_device_types.hpp"
+#include "./presentation_instance_types.hpp"
 #include "detail/presentation_device.hpp"
 
 namespace vulkandemo::vulkan
@@ -43,14 +44,14 @@ concept environment = select_presentation_physical_device::environment<TEnvironm
  * before releasing the final device owner.
  *
  * @tparam TEnvironment Execution environment type.
- * @param instance Nonempty parent instance owner.
+ * @param instance Parent instance and its actual enabled extension names.
  * @param surface Nonempty surface owner from that instance.
  * @param required_extension_names Additional required device extension names.
  * @return Reusable ReaderIO providing an owned device and both queues or renderer error.
  */
 template <environment TEnvironment>
 [[nodiscard]] constexpr auto create_reader_io(
-    instance_ptr instance,
+    PresentationInstance instance,
     surface_ptr surface,
     immer::array<text::String> required_extension_names = {})
 {
