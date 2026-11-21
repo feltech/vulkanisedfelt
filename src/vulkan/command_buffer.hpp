@@ -24,6 +24,45 @@
 
 namespace vulkandemo::vulkan
 {
+/** Deferred completion of primary command buffer recording. */
+namespace vk_end_command_buffer
+{
+/** Commands needed to finish recording a command buffer. */
+template <class TEnvironment>
+concept environment = backend::detail::api_environment<TEnvironment> &&
+    requires(TEnvironment const & execution_environment, VkCommandBuffer buffer)
+{
+    {execution_environment.api.get().vk_end_command_buffer(buffer)}->std::same_as<VkResult>;
+};
+
+/**
+ * Plans completion of primary command buffer recording.
+ *
+ * Execute only while the nonempty buffer is recording outside a render pass. Externally
+ * synchronize host access to its pool. A successful buffer is executable; native failure
+ * makes it invalid. Keep recorded resource owners alive through all subsequent buffer uses.
+ * This operation does not submit commands.
+ *
+ * @tparam TEnvironment Execution capabilities needed to finish recording a command buffer.
+ * @param command_buffer Retained recording primary buffer.
+ * @return ReaderIO providing the executable buffer or the original Vulkan failure.
+ */
+template <environment TEnvironment>
+[[nodiscard]] constexpr auto create_reader_io(command_buffer_ptr command_buffer)
+{
+    using fnfelt::literals::operator""_ss;
+    namespace reader_io = fnfelt::monad::reader_io;
+
+    // Action providing recording completion with the primary buffer retained.
+    auto end_command_buffer =
+        std::bind_front(detail::reader_io_action<TEnvironment>, std::move(command_buffer));
+
+    // ReaderIO providing an executable buffer or a native failure.
+    return reader_io::create<"vk_end_command_buffer"_ss, TEnvironment>(
+        std::move(end_command_buffer));
+}
+}  // namespace vk_end_command_buffer
+
 /** Deferred one-time recording start for initial-state primary command buffers. */
 namespace vk_begin_command_buffer
 {
