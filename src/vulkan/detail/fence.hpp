@@ -8,7 +8,6 @@
  */
 #pragma once
 
-#include <concepts>
 #include <functional>
 #include <type_traits>
 #include <utility>
@@ -18,10 +17,97 @@
 #include <fnfelt/monad/io.hpp>
 #include <fnfelt/result.hpp>
 
-#include "../../backend/detail/api.hpp"
 #include "../errors.hpp"
+#include "../fence_types.hpp"
 #include "../managed_handles.hpp"
 #include "../managed_handles_types.hpp"
+#include "../synchronization_types.hpp"
+
+namespace vulkandemo::vulkan::vk_wait_for_fence
+{
+/** Internal actions for host fence waits. */
+namespace detail
+{
+/**
+ * Interprets a fence wait without treating timeout as a Vulkan failure.
+ *
+ * @param status Native fence-wait status.
+ * @return Signaled, timed out, or the original Vulkan failure.
+ */
+constexpr auto fence_wait_outcome(VkResult status) -> vulkan_result<FenceWaitStatus>
+{
+    namespace result = fnfelt::result;
+    using result_type = vulkan_result<FenceWaitStatus>;
+    if (status == VK_SUCCESS)
+    {
+        return result::success<result_type>(FenceWaitStatus::signaled);
+    }
+    if (status == VK_TIMEOUT)
+    {
+        return result::success<result_type>(FenceWaitStatus::timed_out);
+    }
+    return result::error<result_type>(
+        VulkanFailure{FallibleVulkanOperation::wait_for_fence, status});
+}
+
+/**
+ * Executes a fence-wait IO action with retained owners.
+ *
+ * @tparam TApi Command implementation type.
+ * @param api Borrowed command implementation.
+ * @param device Retained logical device.
+ * @param fence Retained fence.
+ * @param timeout Maximum wait in nanoseconds.
+ * @return Signaled, timed out, or the original Vulkan failure.
+ */
+template <class TApi>
+auto io_action(
+    std::reference_wrapper<TApi> api,
+    device_ptr device,
+    fence_ptr fence,
+    timeout_nanoseconds timeout)
+    -> vulkan_result<FenceWaitStatus> pre(device != nullptr && fence != nullptr)
+{
+    VkFence fence_handle = fence.get();
+    VkResult status =
+        api.get().vk_wait_for_fences(device.get(), 1, &fence_handle, VK_TRUE, value_of(timeout));
+    return fence_wait_outcome(status);
+}
+
+/**
+ * Provides a fence wait from borrowed execution capabilities.
+ *
+ * @tparam TEnvironment Execution capabilities type.
+ * @param device Retained logical device.
+ * @param fence Retained fence.
+ * @param timeout Maximum wait in nanoseconds.
+ * @param execution_environment Borrowed command capabilities.
+ * @return Deferred fence wait.
+ */
+template <class TEnvironment>
+constexpr auto reader_io_action(
+    device_ptr device,
+    fence_ptr fence,
+    timeout_nanoseconds timeout,
+    TEnvironment const & execution_environment)
+{
+    using fnfelt::literals::operator""_ss;
+    using api_type = typename std::remove_cvref_t<decltype(execution_environment.api)>::type;
+    namespace io = fnfelt::monad::io;
+
+    // Callable providing one fence's completion status while retaining its parents.
+    auto wait = std::bind_front(
+        io_action<api_type>,
+        execution_environment.api,
+        std::move(device),
+        std::move(fence),
+        timeout);
+
+    // IO providing completion, timeout or the original Vulkan failure.
+    return io::create<"vk_wait_for_fence"_ss>(std::move(wait));
+}
+}  // namespace detail
+}  // namespace vulkandemo::vulkan::vk_wait_for_fence
 
 namespace vulkandemo::vulkan::vk_create_fence
 {
