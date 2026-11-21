@@ -37,6 +37,7 @@ namespace detail
  * @param queue Presentation-capable queue for the target surface.
  * @param acquired_image Image and acquisition signal owners.
  * @param wait_semaphore Optional binary rendering-completion semaphore.
+ * @param presentation_fence Unsignaled fence for presentation-resource release.
  * @return Queued request keepalives or the original Vulkan failure.
  */
 template <class TApi>
@@ -45,17 +46,25 @@ auto io_action(
     device_ptr device,
     VkQueue queue,
     AcquiredSwapchainImage acquired_image,
-    semaphore_ptr wait_semaphore)
+    semaphore_ptr wait_semaphore,
+    fence_ptr presentation_fence)
     -> vulkan_result<QueuedPresentation> pre(device != nullptr && queue != nullptr)
-        pre(acquired_image.swapchain != nullptr)
+        pre(acquired_image.swapchain != nullptr && presentation_fence != nullptr)
 {
     namespace result = fnfelt::result;
     using result_type = vulkan_result<QueuedPresentation>;
     VkSwapchainKHR swapchain = acquired_image.swapchain.get();
     std::uint32_t image_index = value_of(acquired_image.image_index);
     VkSemaphore wait_handle = wait_semaphore.get();
+    VkFence fence_handle = presentation_fence.get();
+    // The EXT spelling aliases KHR; all borrowed descriptions live through the native call.
+    VkSwapchainPresentFenceInfoEXT fence_info{};
+    fence_info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT;
+    fence_info.swapchainCount = 1;
+    fence_info.pFences = &fence_handle;
     VkPresentInfoKHR info{};
     info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+    info.pNext = &fence_info;
     info.waitSemaphoreCount = wait_semaphore ? 1 : 0;
     info.pWaitSemaphores = wait_semaphore ? &wait_handle : nullptr;
     info.swapchainCount = 1;
@@ -73,6 +82,7 @@ auto io_action(
         std::move(device),
         std::move(acquired_image),
         std::move(wait_semaphore),
+        std::move(presentation_fence),
         status == VK_SUBOPTIMAL_KHR});
 }
 
@@ -84,7 +94,8 @@ auto io_action(
  * @param queue Presentation-capable queue for the target surface.
  * @param acquired_image Retained image index and acquisition owners.
  * @param wait_semaphore Optional retained binary wait semaphore.
- * @param environment Borrowed command implementation.
+ * @param presentation_fence Unsignaled presentation-resource release fence.
+ * @param execution_environment Borrowed command implementation.
  * @return Deferred native presentation request.
  */
 template <class TEnvironment>
@@ -93,20 +104,22 @@ constexpr auto reader_io_action(
     VkQueue queue,
     AcquiredSwapchainImage acquired_image,
     semaphore_ptr wait_semaphore,
-    TEnvironment environment)
+    fence_ptr presentation_fence,
+    TEnvironment const & execution_environment)
 {
     using fnfelt::literals::operator""_ss;
-    using api_type = typename std::remove_cvref_t<decltype(environment.api)>::type;
+    using api_type = typename std::remove_cvref_t<decltype(execution_environment.api)>::type;
     namespace io = fnfelt::monad::io;
 
     // Callable providing native presentation while retaining the image and its synchronization.
     auto present = std::bind_front(
         io_action<api_type>,
-        environment.api,
+        execution_environment.api,
         std::move(device),
         queue,
         std::move(acquired_image),
-        std::move(wait_semaphore));
+        std::move(wait_semaphore),
+        std::move(presentation_fence));
 
     // IO providing request keepalives, not a guarantee that presentation has completed.
     return io::create<"vk_queue_present_khr"_ss>(std::move(present));
