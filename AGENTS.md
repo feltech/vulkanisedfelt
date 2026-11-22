@@ -353,10 +353,77 @@ Express entry and exit requirements with `pre` and `post`; keep `contract_assert
 established inside a function. Coroutine preconditions run before initial suspension, so check
 execution-thread affinity inside the coroutine body when it depends on resumption.
 
+`TApi` already provides the native boundary: `<op>::detail::io_action` is the leaf that calls `TApi`
+directly, interprets native statuses, constructs owned domain values, and introduces fnfelt `Result`
+channels. Omit extra raw native-command wrappers; keep separate synchronous helpers (preserving
+`VkResult` for status-bearing commands, preserving `void` for void commands, and borrowing native
+handles and output storage) only when shared across operations or when they meaningfully prepare
+arguments or perform an operation. Name free callbacks bound with `std::bind_front` inside
+`io::create`, `reader_io::create`, or `state_io::create` as `io_action`, `reader_io_action`, or
+`state_io_action` under `<op>::detail` (or inside a nested sub-operation namespace under `detail`).
+Pure status decoders may return `Result` when adapting native outcomes for an `io_action`. Do not
+call a Result-producing `io_action` as though it were a shared native helper.
+
+Keep `create_io` factories free of `TEnvironment`: pass explicit capabilities such as
+`std::reference_wrapper<TApi>` and explicit domain arguments, and place `create_io` in `<op>` only
+when the IO is composed or reused directly at the IO layer. Otherwise keep `io_action` under
+`<op>::detail` and return `io::create(...)` directly from `detail::reader_io_action` or
+`detail::state_io_action`. Unpack `TEnvironment` once at the `detail::reader_io_action` or
+`detail::state_io_action` boundary, returning `io::create(...)` directly or delegating to
+`create_io`; do not pass both an environment and values extracted from it into a callee.
+
+Output storage must belong to execution, rather than a factory-local pointer captured by lazy IO.
+Retain resource owners through both the native call and outcome interpretation; only construct owned
+output values after a successful native status. For example, these namespaces separate the layers
+cleanly:
+
+```c++
+namespace vk_wait_for_fence
+{
+namespace detail
+{
+template <class TApi>
+auto io_action(
+    std::reference_wrapper<TApi> api,
+    device_ptr device,
+    fence_ptr fence,
+    timeout_nanoseconds timeout) -> vulkan_result<FenceWaitStatus>;
+
+template <class TEnvironment>
+constexpr auto reader_io_action(
+    device_ptr device,
+    fence_ptr fence,
+    timeout_nanoseconds timeout,
+    TEnvironment const & execution_environment);
+}  // namespace detail
+}  // namespace vk_wait_for_fence
+
+namespace vk_create_fence
+{
+template <class TApi>
+constexpr auto create_io(std::reference_wrapper<TApi> api, device_ptr device);
+
+namespace detail
+{
+template <class TApi>
+auto io_action(std::reference_wrapper<TApi> api, device_ptr device) -> vulkan_result<fence_ptr>;
+
+template <class TEnvironment>
+constexpr auto reader_io_action(device_ptr device, TEnvironment const & execution_environment);
+}  // namespace detail
+}  // namespace vk_create_fence
+```
+
 ReaderIO environments are read-only logical state, including through borrowed references. API
 effects may use borrowed command implementations. Express logical state updates through StateIO and
 immutable Immer snapshots rather than mutating a shared environment. Box the whole resource-owning
 state aggregate rather than its individual branches.
+
+Keep application composition in ReaderIO or StateIO when it needs environment or state. Do not lower
+a ReaderIO to IO with `.build(environment).io()` merely to compose it with another operation;
+promote the enclosing factory and its combinators instead. Use `.io()` within application
+composition only at a temporary stateful scope boundary, binding the complete computation there.
+Materializing an operation for execution in runtime code or tests remains a normal boundary.
 
 Use ADL (argument-dependent lookup) where possible, for cleaner code, e.g.
 
@@ -408,9 +475,10 @@ immer::array<QueueFamilyScore> presentation_scores{candidates.begin(), candidate
 ```
 
 For simple stored IO actions, use free functions and `std::bind_front` to bind owned values or
-explicit reference wrappers. When an action needs a struct, use a deducing-this call operator,
-forwarding members with `FW`, rather than a mutable lambda. Balance `macros_push.hpp` and
-`macros_pop.hpp` in every file using `FW`.
+explicit reference wrappers. Store bound actions and continuations in named variables before passing
+them to monadic combinators, with an inline comment describing what each callable provides. When an
+action needs a struct, use a deducing-this call operator, forwarding members with `FW`, rather than
+a mutable lambda. Balance `macros_push.hpp` and `macros_pop.hpp` in every file using `FW`.
 
 ## Commits
 
