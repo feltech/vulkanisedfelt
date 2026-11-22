@@ -30,6 +30,44 @@ namespace vulkandemo::sdl::detail
  * @return Whether its complete payload can be retained by value.
  */
 auto has_pointer_free_payload(Uint32 type) noexcept -> bool;
+
+/**
+ * Adopts owned native payloads and snapshots all other supported event data.
+ *
+ * @tparam TApi Command implementation type.
+ * @param api Borrowed SDL implementation alive through returned text ownership.
+ * @param native Retrieved native event whose text ownership is transferred.
+ * @return Owned event snapshot.
+ */
+template <class TApi>
+auto own_event(std::reference_wrapper<TApi> api, SDL_Event native) -> event
+{
+    switch (native.type)
+    {
+        case SDL_DROPFILE:
+        case SDL_DROPTEXT:
+        case SDL_DROPBEGIN:
+        case SDL_DROPCOMPLETE:
+            return DropEvent{
+                static_cast<SDL_EventType>(native.type),
+                native.drop.timestamp,
+                window_id{native.drop.windowID},
+                make_text_ptr(native.drop.file, api.get())};
+        case SDL_TEXTEDITING_EXT:
+            return ExtendedTextEditingEvent{
+                native.editExt.timestamp,
+                window_id{native.editExt.windowID},
+                native.editExt.start,
+                native.editExt.length,
+                make_text_ptr(native.editExt.text, api.get())};
+        default:
+            if (has_pointer_free_payload(native.type))
+            {
+                return NativeEvent{native};
+            }
+            return UnsupportedEvent{native.type, native.common.timestamp};
+    }
+}
 }  // namespace vulkandemo::sdl::detail
 
 namespace vulkandemo::sdl::sdl_poll_event
@@ -57,32 +95,7 @@ auto io_action(std::reference_wrapper<TApi> api)
     {
         return std::nullopt;
     }
-
-    switch (native.type)
-    {
-        case SDL_DROPFILE:
-        case SDL_DROPTEXT:
-        case SDL_DROPBEGIN:
-        case SDL_DROPCOMPLETE:
-            return DropEvent{
-                static_cast<SDL_EventType>(native.type),
-                native.drop.timestamp,
-                window_id{native.drop.windowID},
-                make_text_ptr(native.drop.file, api.get())};
-        case SDL_TEXTEDITING_EXT:
-            return ExtendedTextEditingEvent{
-                native.editExt.timestamp,
-                window_id{native.editExt.windowID},
-                native.editExt.start,
-                native.editExt.length,
-                make_text_ptr(native.editExt.text, api.get())};
-        default:
-            if (sdl::detail::has_pointer_free_payload(native.type))
-            {
-                return NativeEvent{native};
-            }
-            return UnsupportedEvent{native.type, native.common.timestamp};
-    }
+    return sdl::detail::own_event(api, native);
 }
 
 /**
