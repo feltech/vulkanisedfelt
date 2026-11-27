@@ -4,42 +4,33 @@
 /**
  * @file vulkan/detail/presentation_swapchain.hpp
  *
- * Preparation and acquisition of initial presentation swapchains.
+ * Preparation and acquisition of presentation swapchains.
  */
 #pragma once
 
-#include <cstdint>
 #include <functional>
-#include <optional>
 #include <tuple>
 #include <utility>
 
 #include <vulkan/vulkan_core.h>
 
 #include <fnfelt/monad/reader_io.hpp>
-#include <fnfelt/result.hpp>
 
 #include "../../sdl/drawable_size_types.hpp"
+#include "../errors.hpp"
 #include "../image_format_properties.hpp"
+#include "../managed_handles_types.hpp"
+#include "../presentation_device_types.hpp"
 #include "../presentation_swapchain_types.hpp"
 #include "../renderer_errors.hpp"
-#include "../swapchain.hpp"
+#include "../swapchain_configuration_types.hpp"
 #include "../swapchain_support_types.hpp"
 
-namespace vulkandemo::vulkan::create_presentation_swapchain
+namespace vulkandemo::vulkan::prepare_presentation_swapchain
 {
-/** Internal swapchain preparation, limit validation and acquisition steps. */
+/** Internal swapchain preparation and image-limit validation steps. */
 namespace detail
 {
-/** Current surface capabilities paired with renderer-selected image choices. */
-struct PreparedSwapchain
-{
-    /** Selected ordinary image and presentation choices. */
-    SwapchainConfiguration configuration;
-    /** Surface facts used to validate and create the swapchain. */
-    VkSurfaceCapabilitiesKHR capabilities;
-};
-
 /** Successful surface support and live drawable snapshots. */
 using swapchain_input_values = std::tuple<SwapchainSupport, sdl::DrawableSize>;
 
@@ -85,19 +76,6 @@ auto validate_swapchain_image_parameters(
         pre(properties.maxMipLevels >= 1) pre(properties.maxArrayLayers >= 1)
             pre((properties.sampleCounts & VK_SAMPLE_COUNT_1_BIT) != 0);
 
-/**
- * Joins acquired ownership with the selected context.
- *
- * @param presentation_device Retained device, surface and queues.
- * @param configuration Acquired swapchain configuration.
- * @param swapchain Acquired swapchain ownership.
- * @return Owning presentation context.
- */
-auto make_presentation_swapchain(
-    PresentationDevice presentation_device,
-    SwapchainConfiguration configuration,
-    swapchain_ptr swapchain) -> PresentationSwapchain;
-
 /** Image-format limit queries and parameter validation for a prepared swapchain. */
 namespace query_and_validate_swapchain_image_parameters
 {
@@ -129,44 +107,33 @@ constexpr auto create_reader_io(VkPhysicalDevice physical_device, PreparedSwapch
     auto query_with_renderer_errors = reader_io::transform_error<"swapchain_image_query_error"_ss>(
         std::move(query), swapchain_image_query_error);
 
+    // Validator checking whether the selected extent fits this format's queried limits.
+    auto validate_image = std::bind_front(validate_swapchain_image_parameters, prepared);
+
     // ReaderIO providing validated choices or the validation's configuration failure.
     return reader_io::transform<"validate_swapchain_image_parameters"_ss>(
-        std::move(query_with_renderer_errors),
-        std::bind_front(validate_swapchain_image_parameters, prepared));
+        std::move(query_with_renderer_errors), std::move(validate_image));
 }
 }  // namespace query_and_validate_swapchain_image_parameters
+}  // namespace detail
+}  // namespace vulkandemo::vulkan::prepare_presentation_swapchain
 
-/** Swapchain ownership creation from a validated swapchain preparation. */
-namespace create_prepared_swapchain
+namespace vulkandemo::vulkan::create_prepared_swapchain
+{
+/** Internal presentation swapchain assembly helpers. */
+namespace detail
 {
 /**
- * Provides owned presentation context from a validated preparation.
+ * Joins acquired ownership with the selected context.
  *
- * @tparam TEnvironment Execution capabilities.
  * @param presentation_device Retained device, surface and queues.
- * @param prepared Validated image choices and surface facts.
- * @return ReaderIO providing owned presentation resources or the original creation failure.
+ * @param configuration Acquired swapchain configuration.
+ * @param swapchain Acquired swapchain ownership.
+ * @return Owning presentation context.
  */
-template <class TEnvironment>
-constexpr auto create_reader_io(PresentationDevice presentation_device, PreparedSwapchain prepared)
-{
-    using fnfelt::literals::operator""_ss;
-    namespace reader_io = fnfelt::monad::reader_io;
-
-    // ReaderIO providing the native swapchain owner with both parents retained.
-    auto create = vk_create_swapchain_khr::create_reader_io<TEnvironment>(
-        presentation_device, prepared.configuration, prepared.capabilities);
-
-    // ReaderIO providing creation failures in the shared renderer error domain.
-    auto create_with_renderer_errors = reader_io::transform_error<"swapchain_creation_error"_ss>(
-        std::move(create), renderer_error_from_vulkan_failure);
-
-    // ReaderIO providing the selected configuration and queue context with successful ownership.
-    return reader_io::transform<"make_presentation_swapchain"_ss>(
-        std::move(create_with_renderer_errors),
-        std::bind_front(
-            make_presentation_swapchain, std::move(presentation_device), prepared.configuration));
-}
-}  // namespace create_prepared_swapchain
+auto make_presentation_swapchain(
+    PresentationDevice presentation_device,
+    SwapchainConfiguration configuration,
+    swapchain_ptr swapchain) -> PresentationSwapchain;
 }  // namespace detail
-}  // namespace vulkandemo::vulkan::create_presentation_swapchain
+}  // namespace vulkandemo::vulkan::create_prepared_swapchain

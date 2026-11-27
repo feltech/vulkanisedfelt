@@ -24,7 +24,7 @@
 #include <doctest/doctest.h>
 #endif  // DOCTEST_CONFIG_DISABLE
 
-namespace vulkandemo::vulkan::create_presentation_swapchain::detail
+namespace vulkandemo::vulkan::prepare_presentation_swapchain::detail
 {
 auto sequence_swapchain_input_results(
     vulkan_result<SwapchainSupport> support, sdl::DrawableSize drawable)
@@ -107,7 +107,10 @@ auto validate_swapchain_image_parameters(
     }
     return result::success<result_type>(prepared);
 }
+}  // namespace vulkandemo::vulkan::prepare_presentation_swapchain::detail
 
+namespace vulkandemo::vulkan::create_prepared_swapchain::detail
+{
 auto make_presentation_swapchain(
     PresentationDevice presentation_device,
     SwapchainConfiguration configuration,
@@ -116,7 +119,7 @@ auto make_presentation_swapchain(
     return PresentationSwapchain{
         std::move(presentation_device), configuration, std::move(swapchain)};
 }
-}  // namespace vulkandemo::vulkan::create_presentation_swapchain::detail
+}  // namespace vulkandemo::vulkan::create_prepared_swapchain::detail
 
 #ifndef DOCTEST_CONFIG_DISABLE
 namespace vulkandemo::vulkan
@@ -153,9 +156,9 @@ TEST_CASE("[pure] swapchain input sequencing preserves unsuccessful support outc
     using support_result = vulkan_result<SwapchainSupport>;
     namespace result = fnfelt::result;
     sdl::DrawableSize drawable{sdl::drawable_width{800}, sdl::drawable_height{600}};
-    auto stopped = create_presentation_swapchain::detail::sequence_swapchain_input_results(
+    auto stopped = prepare_presentation_swapchain::detail::sequence_swapchain_input_results(
         result::stopped<support_result>(), drawable);
-    auto errored = create_presentation_swapchain::detail::sequence_swapchain_input_results(
+    auto errored = prepare_presentation_swapchain::detail::sequence_swapchain_input_results(
         result::error<support_result>(VulkanFailure{
             FallibleVulkanOperation::get_physical_device_surface_capabilities,
             VK_ERROR_SURFACE_LOST_KHR}),
@@ -203,8 +206,8 @@ TEST_CASE("[pure] swapchain preparation distinguishes unavailable extents from m
         should_succeed = true;
     }
 
-    renderer_result<create_presentation_swapchain::detail::PreparedSwapchain> outcome =
-        create_presentation_swapchain::detail::prepare_swapchain(support, drawable);
+    renderer_result<PreparedSwapchain> outcome =
+        prepare_presentation_swapchain::detail::prepare_swapchain(support, drawable);
 
     if (should_succeed)
     {
@@ -222,7 +225,7 @@ TEST_CASE("[pure] swapchain preparation distinguishes unavailable extents from m
 
 TEST_CASE("[pure] swapchain image validation rejects extents beyond physical format limits")
 {
-    auto preparation = create_presentation_swapchain::detail::prepare_swapchain(
+    auto preparation = prepare_presentation_swapchain::detail::prepare_swapchain(
         drawable_support(), sdl::DrawableSize{sdl::drawable_width{800}, sdl::drawable_height{600}});
     REQUIRE(fnfelt::result::is_success(preparation));
     VkImageFormatProperties properties = image_limits();
@@ -239,7 +242,7 @@ TEST_CASE("[pure] swapchain image validation rejects extents beyond physical for
     {
         properties.maxExtent.height = 599;
     }
-    auto outcome = create_presentation_swapchain::detail::validate_swapchain_image_parameters(
+    auto outcome = prepare_presentation_swapchain::detail::validate_swapchain_image_parameters(
         fnfelt::result::get_success(preparation), properties);
 
     CHECK_EQ(fnfelt::result::is_success(outcome), should_succeed);

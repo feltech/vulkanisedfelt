@@ -8,6 +8,8 @@
  */
 #pragma once
 
+#include <vulkan/vulkan_core.h>
+
 #include "./managed_handles_types.hpp"
 #include "./presentation_device_types.hpp"
 #include "./renderer_errors.hpp"
@@ -15,6 +17,15 @@
 
 namespace vulkandemo::vulkan
 {
+/** Current surface capabilities paired with validated renderer-selected image choices. */
+struct PreparedSwapchain
+{
+    /** Selected ordinary image and presentation choices. */
+    SwapchainConfiguration configuration;
+    /** Surface facts used to validate and create the swapchain. */
+    VkSurfaceCapabilitiesKHR capabilities;
+};
+
 /** Initial swapchain with its selected configuration, queues and retained parents. */
 struct PresentationSwapchain
 {
