@@ -74,6 +74,8 @@ add_executable(
   vulkan/presentation_swapchain_images.cpp
   vulkan/presentation_image_views.cpp
   vulkan/swapchain_framebuffers.cpp
+  vulkan/swapchain_recreation.cpp
+  vulkan/detail/swapchain_recreation.cpp
   vulkan/detail/presentation_image_views.cpp
   vulkan/detail/presentation_swapchain_images.cpp
   vulkan/detail/presentation_swapchain.cpp
@@ -242,6 +244,10 @@ target_sources(
           vulkan/swapchain_framebuffers.hpp
           vulkan/swapchain_framebuffers_types.hpp
           vulkan/detail/swapchain_framebuffers.hpp
+          vulkan/swapchain_generation_types.hpp
+          vulkan/swapchain_recreation.hpp
+          vulkan/swapchain_recreation_types.hpp
+          vulkan/detail/swapchain_recreation.hpp
           vulkan/presentation_swapchain.hpp
           vulkan/presentation_swapchain_types.hpp
           vulkan/detail/presentation_swapchain.hpp
