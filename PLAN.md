@@ -770,6 +770,26 @@ smoke tests exercise both queued-close cancellation and completed rendering with
 input. Continuous frames, resize handling and cooperative cancellation beyond this checkpoint remain
 later work.
 
+Swapchain recreation now combines pure SDL resize classification (`SDL_WINDOWEVENT_RESIZED` and
+`SDL_WINDOWEVENT_SIZE_CHANGED`), optional `old_swapchain` handoff retained solely through
+`vkCreateSwapchainKHR` without chaining onto the new swapchain, and complete presentation
+framebuffer assembly in `create_swapchain_framebuffers::create_reader_io` (and promoted reusable
+`prepare_presentation_swapchain`, `create_prepared_swapchain`, `get_presentation_swapchain_images`,
+and `build_prepared_swapchain_framebuffers` operations with public `PreparedSwapchain`) with
+format-matched `CompatibleRenderPass` reuse and recreation on format change.
+`recreate_presentation_framebuffers::create_state_io` and
+`require_live_framebuffers::create_state_io` read long-lived device and window owners from boxed
+state and track monotonic `swapchain_generation` values in `SwapchainFramebuffersState`, returning
+`SwapchainMinimized` on zero drawable extent without retiring live framebuffers, preserving live
+state across pre-creation errors, and performing atomic pre-create retirement that clears `live`
+before `vkCreateSwapchainKHR` so post-retirement failures allow clean retry from `VK_NULL_HANDLE`
+while older snapshots keep their prior generation alive until dropped. Enhancing upstream `fnfelt`'s
+`select` combinator with `Result`-aware and value-producing fallbacks so
+`acquire_compatible_render_pass` can replace its imperative compatibility branch remains future
+work. Pure Vulkan recreation predicates (`is_swapchain_out_of_date` and `should_recreate_swapchain`)
+classify out-of-date and suboptimal frame outcomes. Continuous frame looping, resize clear-color
+updates, cooperative cancellation and production runtime cutover remain next work.
+
 The test runtime uses fnfelt's `io::on` and a main-thread libfork dispatch loop. Background
 `sync_wait` completion sets an atomic flag and wakes that loop outside the ReaderIO environment.
 Joining the worker precedes releasing SDL resources on main and finalizing its context. Cooperative
