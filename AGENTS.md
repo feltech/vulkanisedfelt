@@ -52,7 +52,7 @@ conan install . --build=missing -s "&:build_type=Debug" \
   -pr:a build_env/nixos.linux.conan.profile
 cmake --preset conan-debug -Dvulkanisedfelt_ENABLE_DEV=ON \
   -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF -DCMAKE_CXX_FLAGS_DEBUG='-g -Og'
-cmake --build --parallel 6 --preset conan-debug
+cmake --build --parallel 3 --preset conan-debug
 ctest --test-dir build/Debug -R '^vulkandemo$' --output-on-failure --parallel --timeout 300
 ```
 
@@ -61,10 +61,11 @@ combined validation build and its test suite, rather than rebuilding for each fu
 validation finds an issue, correct it and repeat the affected checks, folding the correction into
 its function commit with `--amend` or a `fixup!` commit for later autosquash.
 
-Use six build jobs. LTO is disabled and Debug uses `-Og`, overriding the Nix compiler wrapper's
-default `-O2`. Pass the explicit CMake settings above when reusing a build directory to replace
-previously cached flags. Only regenerate Conan files when the recipe, profile or dependencies
-change.
+Use at most three build jobs (heavy reflection/monad translation units such as
+`swapchain_recreation.cpp` peak around 15.4 GiB RSS on a 64 GiB swapless host). LTO is disabled and
+Debug uses `-Og`, overriding the Nix compiler wrapper's default `-O2`. Pass the explicit CMake
+settings above when reusing a build directory to replace previously cached flags. Only regenerate
+Conan files when the recipe, profile or dependencies change.
 
 Never enable or run fnfelt's own development checks or tests in this consumer project. Do not run
 the separate `vulkanisedfelt.fnfelt` consumer compatibility smoke as a routine extra check for
@@ -142,7 +143,8 @@ We want to keep commits focused on the area they cover: editing the docstring of
 unmodified function pollutes the commit and makes rewriting git history (rebases) more difficult.
 
 Documentation on how a function works and technical challenges and solutions should be provided by
-inline comments and not in docstrings.
+inline comments and not in docstrings. Add concise inline comments explaining every non-trivial
+branch (such as `if`/`else`/`switch` conditions and outcomes).
 
 Place a blank line between heading, description, and parameters in class/function docstrings, e.g.
 
@@ -258,17 +260,21 @@ clang-tidy cannot express these; follow them by hand.
 
 - Monadic operations: place each monadic operation in its own `<op>` namespace (preserving `vk_` /
   `sdl_` prefixes), while plain calculations keep ordinary operation names. Expose public
-  `environment` or `state` capability concepts in `<op>` (naming concept `requires` parameters
-  `execution_environment` or `execution_state` to avoid shadowing the concept name) alongside
-  overload-free `create_io`, `create_reader_io`, or `create_state_io` factories plus distinct
-  unpacking helpers where needed (e.g., `create_state_io_from_context`). Keep `io_action`,
-  `reader_io_action`, `state_io_action`, internal helpers, and nested full-descriptive-name
-  sub-operation namespaces under `<op>::detail`. Stored action callables retain
-  `IOAction`/`ReaderIOAction`/`StateIOAction` suffixes; continuations retain the corresponding
-  `Continuation` suffix. Every operation namespace, `detail` namespace, and nested sub-operation
-  namespace must carry a single Javadoc docstring, nested inside its parent namespace rather than
-  written as a qualified `/** ... */ namespace a::b::op` declaration (do not duplicate the docstring
-  when reopening a namespace block).
+  `environment` or `state` capability concepts in `<op>` inside the public `<subsys>/<op>.hpp`
+  header (naming concept `requires` parameters `execution_environment` or `execution_state` to avoid
+  shadowing the concept name) alongside overload-free `create_io`, `create_reader_io`, or
+  `create_state_io` factories plus distinct unpacking helpers where needed (e.g.,
+  `create_state_io_from_context`). Promote reusable monadic sub-operations and domain parameter
+  structs to public namespaces and `_types.hpp` headers rather than calling into another operation's
+  `detail` namespace. Keep `io_action`, `reader_io_action`, `state_io_action`, and single-owner
+  internal helpers under `<op>::detail`, and place shared non-monadic synchronous helpers and shared
+  internal capability concepts in `vulkandemo::<subsys>::detail`; declare only `detail` namespaces
+  in `detail/<op>.hpp` headers, with no public concepts, functions, or types outside `detail`.
+  Stored action callables retain `IOAction`/`ReaderIOAction`/`StateIOAction` suffixes; continuations
+  retain the corresponding `Continuation` suffix. Every operation namespace, `detail` namespace, and
+  nested sub-operation namespace must carry a single Javadoc docstring, nested inside its parent
+  namespace rather than written as a qualified `/** ... */ namespace a::b::op` declaration (do not
+  duplicate the docstring when reopening a namespace block).
 
 ### Test files
 
@@ -305,13 +311,16 @@ reusable public headers under `include/vulkanisedfelt/` and mirror that hierarch
 Vulkan actions small and compose them with fnfelt; the `monads` branch in this repo (vulkanisedfelt)
 is a reference rather than a second framework to revive.
 
-Place public domain data and aliases in the corresponding `_types.hpp` header, keeping operation
-factories in `.hpp` and implementations and embedded tests in `.cpp`. Type headers should depend on
-other type headers rather than operation or ownership-factory headers. Shared vocabulary may have a
-standalone domain type header, such as `queue_types.hpp`; do not collect unrelated strong types in a
-generic header. Keep private implementation types under `detail/` and cohesive behavioral classes
-with their interfaces. Existing standalone error and resource-aggregate headers need no empty
-operation counterpart.
+Place public domain data and aliases in the corresponding `_types.hpp` header, keeping public
+`environment`/`state` capability concepts and `create_io`/`create_reader_io`/`create_state_io`
+operation factories in the public `<subsys>/<op>.hpp` header, and implementations and embedded tests
+in `.cpp`. Type headers should depend on other type headers rather than operation or
+ownership-factory headers. Shared vocabulary may have a standalone domain type header, such as
+`queue_types.hpp`; do not collect unrelated strong types in a generic header. Keep private
+implementation types, shared `vulkandemo::<subsys>::detail` helpers/concepts, and `<op>::detail`
+internals under `detail/` (so `detail/<op>.hpp` headers declare only `detail` namespaces), and keep
+cohesive behavioral classes with their interfaces. Existing standalone error and resource-aggregate
+headers need no empty operation counterpart.
 
 Place out-of-line definitions of `detail` namespace members in the matching `detail/*.cpp`, beside
 their private header. Keep tests of private helpers there; public API orchestration and integration
@@ -368,16 +377,30 @@ Keep `create_io` factories free of `TEnvironment`: pass explicit capabilities su
 `std::reference_wrapper<TApi>` and explicit domain arguments, and place `create_io` in `<op>` only
 when the IO is composed or reused directly at the IO layer. Otherwise keep `io_action` under
 `<op>::detail` and return `io::create(...)` directly from `detail::reader_io_action` or
-`detail::state_io_action`. Unpack `TEnvironment` once at the `detail::reader_io_action` or
-`detail::state_io_action` boundary, returning `io::create(...)` directly or delegating to
-`create_io`; do not pass both an environment and values extracted from it into a callee.
+`detail::state_io_action`. Unpack `TEnvironment` or `TState` once at the `detail::reader_io_action`
+or `detail::state_io_action` boundary — passing only the required fields/handles (never whole
+`TEnvironment` or `TState` values) into `io_action` or `create_io`. Do not pass both an environment
+and values extracted from it into a callee. Express read-only state inspection in `StateIO` by
+lifting a `ReaderIO` via `state_io::lift`, and apply state transitions via `state_io::store`.
 
 Output storage must belong to execution, rather than a factory-local pointer captured by lazy IO.
 Retain resource owners through both the native call and outcome interpretation; only construct owned
 output values after a successful native status. For example, these namespaces separate the layers
-cleanly:
+cleanly across the public header (`<op>`) and `detail/` header (`<op>::detail`):
 
 ```c++
+// In fence.hpp:
+namespace vk_wait_for_fence
+{
+template <class TEnvironment>
+concept environment = /* ... */;
+
+template <environment TEnvironment>
+constexpr auto create_reader_io(
+    device_ptr device, fence_ptr fence, timeout_nanoseconds timeout);
+}  // namespace vk_wait_for_fence
+
+// In detail/fence.hpp:
 namespace vk_wait_for_fence
 {
 namespace detail
@@ -398,11 +421,22 @@ constexpr auto reader_io_action(
 }  // namespace detail
 }  // namespace vk_wait_for_fence
 
+// In fence.hpp:
 namespace vk_create_fence
 {
+template <class TEnvironment>
+concept environment = /* ... */;
+
 template <class TApi>
 constexpr auto create_io(std::reference_wrapper<TApi> api, device_ptr device);
 
+template <environment TEnvironment>
+constexpr auto create_reader_io(device_ptr device);
+}  // namespace vk_create_fence
+
+// In detail/fence.hpp:
+namespace vk_create_fence
+{
 namespace detail
 {
 template <class TApi>
@@ -440,7 +474,8 @@ Practice IWYU (Include What You Use) - fine-grained `#include`s, avoiding transi
 rare exception is if an umbrella header is explicitly part of the design (i.e. where leaf headers
 contain `// IWYU pragma: private, include`).
 
-`constexpr` All The Things.
+`constexpr` All The Things — unless there is zero chance the code will run at compile time (keep
+runtime-only non-template definitions in `.cpp` files).
 
 Use `std::ranges` / `std::views`.
 
@@ -475,10 +510,13 @@ immer::array<QueueFamilyScore> presentation_scores{candidates.begin(), candidate
 ```
 
 For simple stored IO actions, use free functions and `std::bind_front` to bind owned values or
-explicit reference wrappers. Store bound actions and continuations in named variables before passing
-them to monadic combinators, with an inline comment describing what each callable provides. When an
-action needs a struct, use a deducing-this call operator, forwarding members with `FW`, rather than
-a mutable lambda. Balance `macros_push.hpp` and `macros_pop.hpp` in every file using `FW`.
+explicit reference wrappers. Store bound actions, continuations, and intermediate monadic stages in
+named variables with concise inline comments before passing them to combinators; prefer member
+combinators (`.and_then`, `.transform`, `.or_else`, `.transform_error`, `.store`, etc.) on
+non-dependent expressions and free combinator functions (`io::`, `reader_io::`, `state_io::`) when
+member calls would require `.template` disambiguation. When an action needs a struct, use a
+deducing-this call operator, forwarding members with `FW`, rather than a mutable lambda. Balance
+`macros_push.hpp` and `macros_pop.hpp` in every file using `FW`.
 
 ## Commits
 
